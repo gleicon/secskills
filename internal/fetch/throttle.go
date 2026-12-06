@@ -46,6 +46,13 @@ func throttle(source string) {
 // HTTPDo performs a throttled request with exponential backoff that honors
 // Retry-After on 429/503. Returns the body on 2xx.
 func HTTPDo(source, method, url, body string, retries int) ([]byte, error) {
+	return HTTPDoHeaders(source, method, url, body, nil, retries)
+}
+
+// HTTPDoHeaders is HTTPDo with extra request headers (e.g. an API Auth-Key).
+// Header values are secrets by convention — they are never logged by the
+// throttle/backoff path, which prints only source and url.
+func HTTPDoHeaders(source, method, url, body string, headers map[string]string, retries int) ([]byte, error) {
 	client := &http.Client{Timeout: 25 * time.Second, Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: dial}}
 	var lastErr error
 	for attempt := 0; attempt <= retries; attempt++ {
@@ -61,6 +68,9 @@ func HTTPDo(source, method, url, body string, retries int) ([]byte, error) {
 		req.Header.Set("User-Agent", UserAgent)
 		if body != "" {
 			req.Header.Set("Content-Type", "application/json")
+		}
+		for k, v := range headers {
+			req.Header.Set(k, v)
 		}
 		resp, err := client.Do(req)
 		if err != nil {

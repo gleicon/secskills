@@ -1,5 +1,38 @@
 # Changelog
 
+## [0.36.0] - 2026-12-05
+
+### Added
+
+- **C2 / malicious-infrastructure signal detection.** Scanning a surface now
+  tells you whether an asset emits malicious signals, not just which ports and
+  versions it exposes.
+  - `secskills feed c2jarm` caches the open cedowens/C2-JARM signature list
+    (JARM TLS fingerprint → C2 framework: Cobalt Strike, Sliver, Mythic,
+    Metasploit, Merlin, …), delta-tracked like `feed kev`.
+  - `secskills feed threatfox --ip <csv>` looks IPs up in abuse.ch ThreatFox
+    (full-history `search_ioc`) and caches confirmed-malicious IOCs.
+  - `enrich` emits a new finding family `NET-C2-`, synced like every other
+    family: `tls.jarm-c2-match@1` (JARM equals a known-C2 signature — MEDIUM
+    lead), `tls.san-infra.<id>@1` (default-certificate SAN matches an
+    infrastructure signature — MEDIUM), and `intel.threatfox-ioc@1` (asset IP
+    catalogued in ThreatFox — HIGH, intelligence-confirmed).
+- **SAN-infra signature registry.** Default-certificate SAN fingerprints are a
+  data-driven registry (`sanInfraSignatures`), not a hardcoded rule. Tactical
+  RMM / MeshCentral (`rmm.`+`mesh.`) is the seeded entry; new classes are added
+  as registry entries.
+- `probe.TLSInfo.JARM` field (populated by a deep/tlsx pass; excluded from the
+  observation content hash — it is enrichment, not identity).
+- `fetch.HTTPDoHeaders` — throttled request with caller-supplied headers (used
+  for the abuse.ch `Auth-Key`), which are never logged.
+
+### Security
+
+- **Credentials live in a homedir config, never in source.** The abuse.ch
+  Auth-Key resolves from `~/.secskills/config.json` (`abusech_key`, create it at
+  mode 0600) with `SECSKILLS_ABUSECH_KEY` as an optional override. The key is
+  never written to a finding, cache, delta, report, or log.
+
 ## [0.35.1] - 2026-11-25
 
 ### Changed

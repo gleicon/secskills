@@ -53,6 +53,10 @@ type TLSInfo struct {
 	NotAfter   string   `json:"not_after,omitempty"`
 	MinVersion string   `json:"min_version,omitempty"` // tls1.0 .. tls1.3
 	SANs       []string `json:"sans,omitempty"`
+	// JARM is the active TLS-server fingerprint (empty until a deep probe or an
+	// external tlsx pass populates it). Excluded from ContentHash: it is
+	// enrichment, not identity. Matched against the C2-JARM feed by enrich.
+	JARM string `json:"jarm,omitempty"`
 }
 
 // ContentHash is the content address of an observation's identity: the fields

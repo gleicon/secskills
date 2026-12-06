@@ -23,7 +23,73 @@ const (
 	FamilyLeak = "NET-LEAK-"
 	FamilyDB   = "NET-DB-"
 	FamilyCVE  = "NET-CVE-"
+	FamilyC2   = "NET-C2-"
 )
+
+// DetectorC2JARM flags a TLS JARM that matches a known-C2 framework signature.
+const DetectorC2JARM = "tls.jarm-c2-match@1"
+
+// SANInfraSignature is one entry in the default-certificate SAN fingerprint
+// registry: a named class of infrastructure recognised by the hostname labels
+// its default cert carries (what a bare IP serves without SNI — the pivot
+// Shodan/Censys/Hunt.io use). RMM is one case; the registry is the extension
+// point, so adding a class is data here, not new code at the call site.
+//
+// A signature matches when EVERY pattern in AllOf is present across the SAN
+// set. A pattern matches a SAN as a leading label ("rmm." vs "rmm.x.com",
+// wildcards stripped) or an interior label (".rmm.").
+type SANInfraSignature struct {
+	ID       string // detector/key suffix, e.g. "rmm"
+	Label    string // human label for the finding title
+	Severity string
+	AllOf    []string // label patterns that must all be present
+}
+
+// sanInfraSignatures is the registry. Seeded with Tactical RMM / MeshCentral;
+// add further classes (C2 panels, phishing kits, admin fabrics) as entries.
+var sanInfraSignatures = []SANInfraSignature{
+	{ID: "rmm", Label: "remote-management (Tactical RMM / MeshCentral)", Severity: "MEDIUM", AllOf: []string{"rmm.", "mesh."}},
+}
+
+// DetectorSANInfra builds the detector id for a SAN-infra signature.
+func DetectorSANInfra(sigID string) string { return "tls.san-infra." + sigID + "@1" }
+
+// sanLabelMatch reports whether pattern "foo." matches SAN s as a leading or
+// interior label (wildcard prefix stripped, case-folded).
+func sanLabelMatch(s, pattern string) bool {
+	l := strings.ToLower(strings.TrimPrefix(strings.ToLower(s), "*."))
+	return strings.HasPrefix(l, pattern) || strings.Contains(l, "."+pattern)
+}
+
+// matchSANInfra returns every registry signature whose AllOf patterns are all
+// present in the SAN set.
+func matchSANInfra(sans []string) []SANInfraSignature {
+	var hit []SANInfraSignature
+	for _, sig := range sanInfraSignatures {
+		all := true
+		for _, pat := range sig.AllOf {
+			found := false
+			for _, s := range sans {
+				if sanLabelMatch(s, pat) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				all = false
+				break
+			}
+		}
+		if all {
+			hit = append(hit, sig)
+		}
+	}
+	return hit
+}
+
+// DetectorThreatFox flags an asset IP catalogued in abuse.ch ThreatFox as
+// confirmed malicious infrastructure (intelligence, not a lead).
+const DetectorThreatFox = "intel.threatfox-ioc@1"
 
 // DetectorBannerCVE is the detector id for NVD-range CVE leads on banners.
 const DetectorBannerCVE = "component.banner-nvd-range@1"
@@ -225,6 +291,86 @@ func CVEFindings(ms []ServiceMatch, kev map[string]bool) []finding.Finding {
 		finding.Classify(&f)
 		f.References = append(f.References, "Remediation: upgrade to a fixed release and confirm the running build. Hiding the version banner is not remediation.")
 		out = append(out, f)
+	}
+	return out
+}
+
+// C2Findings turns TLS enrichment into malicious-infrastructure findings, using
+// only data already collected (the cert SANs) plus any JARM a deep/tlsx pass
+// populated, cross-referenced with the cached C2-JARM feed (db; nil when the
+// feed was never fetched). Two detectors:
+//   - a JARM that matches a known-C2 framework (Cobalt Strike, Sliver, …);
+//   - a default-certificate rmm.*+mesh.* SAN triad (Tactical RMM / MeshCentral).
+//
+// Both are leads, not confirmed compromise: a JARM collision or a legitimately
+// operated RMM can produce them, so severity is MEDIUM and validation is
+// config-inferred — a flag to investigate the host's purpose, never an
+// assertion that it is attacker infrastructure.
+func C2Findings(obs []Observation, db map[string]string, tfdb map[string][]TFIoc) []finding.Finding {
+	var out []finding.Finding
+	tfSeen := map[string]bool{} // one ThreatFox finding per IP, not per port
+	for _, o := range obs {
+		hp := hostPort(o.IP, o.Port)
+		// ThreatFox: a confirmed-malicious IOC on the asset IP — intelligence,
+		// keyed by IP (works even without TLS on this observation).
+		if label := ThreatFoxMatch(tfdb, o.IP); label != "" && !tfSeen[o.IP] {
+			tfSeen[o.IP] = true
+			f := finding.Finding{
+				ID:               FamilyC2 + o.IP + "-threatfox",
+				Title:            fmt.Sprintf("Asset IP catalogued in abuse.ch ThreatFox as malicious (%s)", label),
+				Host:             o.IP,
+				Severity:         "HIGH",
+				Confidence:       "High",
+				Validation:       "intel-confirmed",
+				DetectorID:       DetectorThreatFox,
+				DiscoveredFrom:   "network sweep (feed threatfox)",
+				ProbeKind:        "manual",
+				ObservedEvidence: fmt.Sprintf("%s appears in abuse.ch ThreatFox as %s", o.IP, label),
+				ImpactText:       fmt.Sprintf("abuse.ch ThreatFox catalogues %s as malicious infrastructure (%s). If this is a production asset, treat as a possible compromise or hijack and investigate; if the address was reassigned to you, request delisting after confirming it is clean.", o.IP, label),
+			}
+			finding.Classify(&f)
+			f.Capabilities = append(f.Capabilities, "confirmed-malicious-ioc")
+			out = append(out, f)
+		}
+		if o.TLS == nil {
+			continue
+		}
+		if tool := C2JARMMatch(db, o.TLS.JARM); tool != "" {
+			f := finding.Finding{
+				ID:               FamilyC2 + hp + "-jarm",
+				Title:            fmt.Sprintf("TLS JARM matches known C2 framework (%s)", tool),
+				Host:             hp,
+				Severity:         "MEDIUM",
+				Confidence:       "Medium",
+				Validation:       "config-inferred",
+				DetectorID:       DetectorC2JARM,
+				DiscoveredFrom:   "network sweep (enrich JARM)",
+				ProbeKind:        "manual",
+				ObservedEvidence: fmt.Sprintf("JARM %s on %s matches the %s install signature (C2-JARM feed)", o.TLS.JARM, hp, tool),
+				ImpactText:       fmt.Sprintf("The TLS server fingerprint (JARM) equals the one the %s install produces. JARM survives a certificate swap, so this is a strong lead that %s is running %s — but a JARM collision or a legitimately operated instance can also match. Confirm the host's purpose before treating it as malicious infrastructure.", tool, hp, tool),
+			}
+			finding.Classify(&f)
+			f.Capabilities = append(f.Capabilities, "c2-infrastructure-lead")
+			out = append(out, f)
+		}
+		for _, sig := range matchSANInfra(o.TLS.SANs) {
+			f := finding.Finding{
+				ID:               FamilyC2 + hp + "-san-" + sig.ID,
+				Title:            fmt.Sprintf("TLS certificate SAN matches %s infrastructure", sig.Label),
+				Host:             hp,
+				Severity:         sig.Severity,
+				Confidence:       "High",
+				Validation:       "config-inferred",
+				DetectorID:       DetectorSANInfra(sig.ID),
+				DiscoveredFrom:   "network sweep (enrich default-cert SAN)",
+				ProbeKind:        "manual",
+				ObservedEvidence: fmt.Sprintf("default-certificate SAN set matches the %s signature [%s]: %s", sig.Label, strings.Join(sig.AllOf, "+"), strings.Join(o.TLS.SANs, ", ")),
+				ImpactText:       fmt.Sprintf("A bare IP serving a certificate whose SANs match the %s signature exposes that infrastructure class, and is the exact pivot Shodan/Censys/Hunt.io use to fingerprint it from an IP with no domain supplied. Restrict the service to a VPN/allowlist and confirm the deployment is authorized.", sig.Label),
+			}
+			finding.Classify(&f)
+			f.Capabilities = append(f.Capabilities, "infra-fingerprint:"+sig.ID)
+			out = append(out, f)
+		}
 	}
 	return out
 }

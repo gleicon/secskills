@@ -1,6 +1,6 @@
 $ secskills 
 [stderr]
-secskills 0.35.1 — security assessment orchestrator
+secskills 0.36.0 — security assessment orchestrator
 
 USAGE:
   secskills <command> [args]
@@ -56,7 +56,7 @@ Workdir: $SECSKILLS_WORKDIR, else <user cache dir>/secskills/<target> (owner-onl
 
 $ secskills help
 [stderr]
-secskills 0.35.1 — security assessment orchestrator
+secskills 0.36.0 — security assessment orchestrator
 
 USAGE:
   secskills <command> [args]
@@ -111,14 +111,14 @@ Workdir: $SECSKILLS_WORKDIR, else <user cache dir>/secskills/<target> (owner-onl
 [exit 0]
 
 $ secskills version
-secskills 0.35.1
+secskills 0.36.0
 [exit 0]
 
 $ secskills no-such-command
 [stderr]
 unknown command: no-such-command
 
-secskills 0.35.1 — security assessment orchestrator
+secskills 0.36.0 — security assessment orchestrator
 
 USAGE:
   secskills <command> [args]
@@ -239,7 +239,7 @@ error: flag: help requested
 
 $ secskills feed -h
 [stderr]
-error: unknown feed source "-h" (want kev|epss|nvd)
+error: unknown feed source "-h" (want kev|epss|nvd|c2jarm|threatfox)
 [exit 1]
 
 $ secskills dbcheck -h
