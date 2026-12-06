@@ -23,7 +23,14 @@ const (
 	FamilyLeak = "NET-LEAK-"
 	FamilyDB   = "NET-DB-"
 	FamilyCVE  = "NET-CVE-"
-	FamilyC2   = "NET-C2-"
+	// FamilyC2 is the umbrella prefix for all threat-signal findings (report
+	// grouping). Each detector has its own sub-family so a re-run closes stale
+	// findings only within the detectors that actually had input this run —
+	// never closing a ThreatFox/JARM finding just because its feed was absent.
+	FamilyC2     = "NET-C2-"
+	FamilyC2JARM = "NET-C2-JARM-"
+	FamilyC2SAN  = "NET-C2-SAN-"
+	FamilyC2TF   = "NET-C2-TF-"
 )
 
 // DetectorC2JARM flags a TLS JARM that matches a known-C2 framework signature.
@@ -316,7 +323,7 @@ func C2Findings(obs []Observation, db map[string]string, tfdb map[string][]TFIoc
 		if label := ThreatFoxMatch(tfdb, o.IP); label != "" && !tfSeen[o.IP] {
 			tfSeen[o.IP] = true
 			f := finding.Finding{
-				ID:               FamilyC2 + o.IP + "-threatfox",
+				ID:               FamilyC2TF + o.IP,
 				Title:            fmt.Sprintf("Asset IP catalogued in abuse.ch ThreatFox as malicious (%s)", label),
 				Host:             o.IP,
 				Severity:         "HIGH",
@@ -337,7 +344,7 @@ func C2Findings(obs []Observation, db map[string]string, tfdb map[string][]TFIoc
 		}
 		if tool := C2JARMMatch(db, o.TLS.JARM); tool != "" {
 			f := finding.Finding{
-				ID:               FamilyC2 + hp + "-jarm",
+				ID:               FamilyC2JARM + hp,
 				Title:            fmt.Sprintf("TLS JARM matches known C2 framework (%s)", tool),
 				Host:             hp,
 				Severity:         "MEDIUM",
@@ -355,7 +362,7 @@ func C2Findings(obs []Observation, db map[string]string, tfdb map[string][]TFIoc
 		}
 		for _, sig := range matchSANInfra(o.TLS.SANs) {
 			f := finding.Finding{
-				ID:               FamilyC2 + hp + "-san-" + sig.ID,
+				ID:               FamilyC2SAN + hp + "-" + sig.ID,
 				Title:            fmt.Sprintf("TLS certificate SAN matches %s infrastructure", sig.Label),
 				Host:             hp,
 				Severity:         sig.Severity,
@@ -373,6 +380,55 @@ func C2Findings(obs []Observation, db map[string]string, tfdb map[string][]TFIoc
 		}
 	}
 	return out
+}
+
+// SyncC2Findings writes the threat-signal findings, closing stale ones ONLY
+// within detectors that had input this run. The SAN detector always has input
+// when enrich ran (SANs are read from the observations), so its sub-family is
+// always synced. The JARM and ThreatFox detectors depend on a feed cache: when
+// that cache is absent (jarmDB / tfDB nil — never fetched, or failed to parse),
+// their sub-family is NOT synced, so a previously-open match is never silently
+// closed as mitigated on a run that simply lacked the feed (no fail-open drift).
+func SyncC2Findings(wd string, jarmDB map[string]string, tfDB map[string][]TFIoc, fs []finding.Finding) (SyncResult, error) {
+	buckets := map[string][]finding.Finding{}
+	for _, f := range fs {
+		switch {
+		case strings.HasPrefix(f.ID, FamilyC2JARM):
+			buckets[FamilyC2JARM] = append(buckets[FamilyC2JARM], f)
+		case strings.HasPrefix(f.ID, FamilyC2SAN):
+			buckets[FamilyC2SAN] = append(buckets[FamilyC2SAN], f)
+		case strings.HasPrefix(f.ID, FamilyC2TF):
+			buckets[FamilyC2TF] = append(buckets[FamilyC2TF], f)
+		}
+	}
+	var agg SyncResult
+	add := func(r SyncResult) {
+		agg.Opened += r.Opened
+		agg.Updated += r.Updated
+		agg.Regressed += r.Regressed
+		agg.Closed += r.Closed
+	}
+	// SAN: always evaluated when enrich ran.
+	r, err := SyncFindings(wd, FamilyC2SAN, buckets[FamilyC2SAN])
+	if err != nil {
+		return agg, err
+	}
+	add(r)
+	// JARM: only when the C2-JARM feed is loaded.
+	if jarmDB != nil {
+		if r, err = SyncFindings(wd, FamilyC2JARM, buckets[FamilyC2JARM]); err != nil {
+			return agg, err
+		}
+		add(r)
+	}
+	// ThreatFox: only when the feed is loaded.
+	if tfDB != nil {
+		if r, err = SyncFindings(wd, FamilyC2TF, buckets[FamilyC2TF]); err != nil {
+			return agg, err
+		}
+		add(r)
+	}
+	return agg, nil
 }
 
 // SyncResult counts what a sync changed.

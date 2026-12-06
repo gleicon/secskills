@@ -50,11 +50,13 @@ func cmdEnrich(args []string) error {
 	exposure.ReportEnrich(enriched, kev, out)
 
 	// Malicious-infrastructure signals from the TLS data just collected: a
-	// cert SAN rmm.*+mesh.* triad, or a JARM that matches the cached C2-JARM
-	// feed (secskills feed c2jarm). SyncFindings is called unconditionally so a
-	// signal that disappears on a re-run is closed as mitigated.
-	c2 := exposure.C2Findings(enriched, exposure.LoadC2JARM(), exposure.LoadThreatFox())
-	if res, err := exposure.SyncFindings(wd, exposure.FamilyC2, c2); err != nil {
+	// SAN-infra signature (e.g. Tactical RMM), a JARM that matches the cached
+	// C2-JARM feed, or an asset IP in the cached ThreatFox feed. SyncC2Findings
+	// closes stale findings only within detectors that had input this run, so a
+	// run missing a feed cache never silently clears a prior match.
+	jarmDB, tfDB := exposure.LoadC2JARM(), exposure.LoadThreatFox()
+	c2 := exposure.C2Findings(enriched, jarmDB, tfDB)
+	if res, err := exposure.SyncC2Findings(wd, jarmDB, tfDB, c2); err != nil {
 		return err
 	} else if len(c2) > 0 || res.Closed > 0 {
 		fmt.Printf("threat-signals: %d C2/RMM findings (+%d new, %d closed)\n", len(c2), res.Opened, res.Closed)

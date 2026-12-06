@@ -3,6 +3,7 @@ package exposure
 import (
 	"testing"
 
+	"github.com/gleicon/secskills/internal/finding"
 	"github.com/gleicon/secskills/internal/probe"
 )
 
@@ -140,4 +141,48 @@ func TestThreatFoxParseAndMatch(t *testing.T) {
 	if got := ThreatFoxMatch(nil, "203.0.113.9"); got != "" {
 		t.Fatalf("nil db should not match, got %q", got)
 	}
+}
+
+// A ThreatFox match must NOT be closed on a later run that simply lacks the
+// feed cache (nil db). Fail-closed: no silent all-clear from a missing feed.
+func TestSyncC2FindingsNoFailOpen(t *testing.T) {
+	wd := t.TempDir()
+	tfdb := map[string][]TFIoc{"203.0.113.50": {{Malware: "Sliver", ThreatType: "botnet_cc", Confidence: 100}}}
+	obs := []Observation{{IP: "203.0.113.50", Port: 443, TLS: tlsInfo("", nil)}}
+
+	// run 1: feed present -> finding opens
+	c2 := C2Findings(obs, nil, tfdb)
+	if _, err := SyncC2Findings(wd, nil, tfdb, c2); err != nil {
+		t.Fatal(err)
+	}
+	id := FamilyC2TF + "203.0.113.50"
+	if byIDLocal(wd)[id].Status != "open" {
+		t.Fatalf("run1: ThreatFox finding should be open, got %q", byIDLocal(wd)[id].Status)
+	}
+
+	// run 2: feed cache GONE (nil) -> must NOT close the prior match
+	c2 = C2Findings(obs, nil, nil)
+	if _, err := SyncC2Findings(wd, nil, nil, c2); err != nil {
+		t.Fatal(err)
+	}
+	if st := byIDLocal(wd)[id].Status; st != "open" {
+		t.Fatalf("run2: missing feed must not close a ThreatFox finding, got %q", st)
+	}
+
+	// run 3: feed back, IP no longer malicious -> now it legitimately closes
+	c2 = C2Findings(obs, nil, map[string][]TFIoc{})
+	if _, err := SyncC2Findings(wd, nil, map[string][]TFIoc{}, c2); err != nil {
+		t.Fatal(err)
+	}
+	if st := byIDLocal(wd)[id].Status; st != "mitigated" {
+		t.Fatalf("run3: with feed present and no hit, should close, got %q", st)
+	}
+}
+
+func byIDLocal(wd string) map[string]finding.Finding {
+	m := map[string]finding.Finding{}
+	for _, f := range finding.LoadWorkFindings(wd) {
+		m[f.ID] = f
+	}
+	return m
 }

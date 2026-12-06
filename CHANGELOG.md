@@ -16,7 +16,10 @@
     family: `tls.jarm-c2-match@1` (JARM equals a known-C2 signature — MEDIUM
     lead), `tls.san-infra.<id>@1` (default-certificate SAN matches an
     infrastructure signature — MEDIUM), and `intel.threatfox-ioc@1` (asset IP
-    catalogued in ThreatFox — HIGH, intelligence-confirmed).
+    catalogued in ThreatFox — HIGH, intelligence-confirmed). The sync is
+    fail-closed: a detector's stale findings are closed only on a run that had
+    its input (JARM/ThreatFox findings are never auto-closed when the feed cache
+    is absent), so a missing feed can never produce a false all-clear.
 - **SAN-infra signature registry.** Default-certificate SAN fingerprints are a
   data-driven registry (`sanInfraSignatures`), not a hardcoded rule. Tactical
   RMM / MeshCentral (`rmm.`+`mesh.`) is the seeded entry; new classes are added
