@@ -62,3 +62,12 @@ func TestOwnerGuess(t *testing.T) {
 		t.Errorf("CF origin cert should use the real SAN: got %q", g)
 	}
 }
+
+func TestCSVSafe(t *testing.T) {
+	cases := map[string]string{"=cmd|'/C calc'!A0": "'=cmd|'/C calc'!A0", "+1": "'+1", "-2": "'-2", "@x": "'@x", "normal.tenant.io": "normal.tenant.io", "": ""}
+	for in, want := range cases {
+		if got := csvSafe(in); got != want {
+			t.Errorf("csvSafe(%q)=%q want %q", in, got, want)
+		}
+	}
+}

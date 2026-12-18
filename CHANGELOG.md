@@ -13,7 +13,10 @@
   (`ip, ptr, tls_cn, tls_sans, product, open_ports, findings, owner`) that joins
   observations with findings and attributes an owner from the certificate (CN,
   else a hostname-shaped SAN, else PTR; default/placeholder certs ignored).
-  Findings-bearing hosts sort first. Built for engagement hand-off.
+  Findings-bearing hosts sort first. Built for engagement hand-off. Host-
+  controlled cells (cert CN/SAN, PTR, banner) are guarded against CSV formula
+  injection (leading `= + - @` tab/CR neutralized) so the export opens safely in
+  a spreadsheet.
 - **PostgreSQL checker in `dbcheck`.** Native v3 startup-protocol probe: detects
   no-auth/`trust` (OPEN-NOAUTH), tests default credentials over cleartext and
   md5, and reports SCRAM-SHA-256 as auth-enforced (not default-cred tested). No

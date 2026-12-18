@@ -97,11 +97,14 @@ func HostsCSV(wd string) (string, error) {
 		for _, p := range ports {
 			ps = append(ps, strconv.Itoa(p))
 		}
+		// Every field below IP is derived from scanned-host data (cert CN/SAN,
+		// PTR, banner), which the host owner controls — guard against CSV
+		// formula injection in spreadsheet viewers.
 		w.Write([]string{
-			ip, dash(h.ptr), dash(h.cn), dash(strings.Join(h.sans, ";")),
-			dash(h.product), strings.Join(ps, ","),
-			dash(strings.Join(uniqSorted(findByIP[ip]), ";")),
-			ownerGuess(h.cn, h.sans, h.ptr),
+			ip, csvSafe(dash(h.ptr)), csvSafe(dash(h.cn)), csvSafe(dash(strings.Join(h.sans, ";"))),
+			csvSafe(dash(h.product)), strings.Join(ps, ","),
+			csvSafe(dash(strings.Join(uniqSorted(findByIP[ip]), ";"))),
+			csvSafe(ownerGuess(h.cn, h.sans, h.ptr)),
 		})
 	}
 	w.Flush()
@@ -175,6 +178,17 @@ func shortFindingLabel(f finding.Finding) string {
 		return "unauth-datastore"
 	}
 	return f.Severity
+}
+
+// csvSafe neutralizes CSV formula injection: a cell beginning with a formula
+// trigger (= + - @, tab, CR) is prefixed with a single quote so a spreadsheet
+// renders it as text instead of evaluating it. Host-controlled fields (cert
+// CN/SAN, PTR, banner) pass through here.
+func csvSafe(s string) string {
+	if s != "" && strings.ContainsRune("=+-@\t\r", rune(s[0])) {
+		return "'" + s
+	}
+	return s
 }
 
 func dash(s string) string {
