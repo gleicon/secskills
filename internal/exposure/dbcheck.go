@@ -2,7 +2,9 @@ package exposure
 
 import (
 	"bufio"
+	"crypto/md5"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -180,6 +182,156 @@ func MySQLCheck(ip string, port int, creds []CredPair) DBResult {
 		}
 	}
 	return DBResult{Status: "AUTH-ENFORCED", Detail: "requires authentication; no default credential accepted"}
+}
+
+// ---- postgresql: native protocol v3, read-only auth handshake ----
+
+// PostgresCheck reports whether PostgreSQL at ip:port is reachable with no
+// authentication (trust) or accepts a default credential. It speaks the v3
+// startup protocol directly (no client needed) and completes at most the
+// authentication exchange — it never issues a query, reads, or writes. SCRAM
+// (SASL) default-cred testing is not attempted (reported AUTH-ENFORCED).
+func PostgresCheck(ip string, port int, creds []CredPair) DBResult {
+	addr := net.JoinHostPort(ip, fmt.Sprint(port))
+	// 1. Trust / no-auth: a startup as "postgres" that returns AuthenticationOk.
+	switch st, _ := pgAuth(addr, "postgres", "postgres", ""); st {
+	case pgTrust:
+		return DBResult{Status: "OPEN-NOAUTH", Detail: "startup returned AuthenticationOk with no password (trust)"}
+	case pgUnreachable:
+		return DBResult{Status: "UNREACHABLE"}
+	}
+	// 2. Default credentials (cleartext or md5; SCRAM skipped).
+	scram := false
+	for _, c := range creds {
+		st, _ := pgAuth(addr, c.User, "postgres", c.Pass)
+		switch st {
+		case pgOK:
+			shown := c.Pass
+			if shown == "" {
+				shown = "(empty)"
+			}
+			return DBResult{Status: "DEFAULT-CRED", Detail: fmt.Sprintf("postgres accepts default credential %s / %s", c.User, shown)}
+		case pgSCRAM:
+			scram = true
+		}
+	}
+	if scram {
+		return DBResult{Status: "AUTH-ENFORCED", Detail: "SCRAM-SHA-256 required (no default-cred attempt: SCRAM not implemented)"}
+	}
+	return DBResult{Status: "AUTH-ENFORCED", Detail: "requires authentication; no default credential accepted"}
+}
+
+type pgStatus int
+
+const (
+	pgUnreachable pgStatus = iota
+	pgTrust                // AuthenticationOk with no password sent
+	pgOK                   // auth completed with the supplied password
+	pgAuthReq              // authentication required, not satisfied
+	pgSCRAM                // SASL/SCRAM requested
+	pgReject               // ErrorResponse (e.g. pg_hba rejection)
+)
+
+// pgAuth runs the v3 startup for one (user,password) and classifies the result.
+// It sends a password only when the server requests cleartext or md5.
+func pgAuth(addr, user, db, pass string) (pgStatus, string) {
+	conn, err := net.DialTimeout("tcp", addr, 3*time.Second)
+	if err != nil {
+		return pgUnreachable, ""
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := conn.Write(pgStartup(user, db)); err != nil {
+		return pgUnreachable, ""
+	}
+	r := bufio.NewReader(conn)
+	sentPass := false
+	for {
+		t, err := r.ReadByte()
+		if err != nil {
+			return pgAuthReq, ""
+		}
+		var l uint32
+		if binary.Read(r, binary.BigEndian, &l) != nil || l < 4 {
+			return pgAuthReq, ""
+		}
+		payload := make([]byte, int(l)-4)
+		if _, err := readFullBuf(r, payload); err != nil {
+			return pgAuthReq, ""
+		}
+		switch t {
+		case 'E': // ErrorResponse
+			return pgReject, string(payload)
+		case 'R': // Authentication*
+			if len(payload) < 4 {
+				return pgAuthReq, ""
+			}
+			code := binary.BigEndian.Uint32(payload[0:4])
+			switch code {
+			case 0: // AuthenticationOk
+				if !sentPass && user == "postgres" {
+					return pgTrust, ""
+				}
+				return pgOK, ""
+			case 3: // cleartext
+				conn.Write(pgPassword(pass))
+				sentPass = true
+			case 5: // md5
+				if len(payload) < 8 {
+					return pgAuthReq, ""
+				}
+				conn.Write(pgPassword(pgMD5(user, pass, payload[4:8])))
+				sentPass = true
+			case 10: // SASL
+				return pgSCRAM, ""
+			default:
+				return pgAuthReq, ""
+			}
+		default:
+			// ParameterStatus/BackendKeyData/ReadyForQuery after a successful auth
+			if t == 'S' || t == 'K' || t == 'Z' {
+				return pgOK, ""
+			}
+		}
+	}
+}
+
+// pgStartup builds a v3 StartupMessage for user/database.
+func pgStartup(user, db string) []byte {
+	params := []byte("user\x00" + user + "\x00database\x00" + db + "\x00\x00")
+	msg := make([]byte, 8)
+	binary.BigEndian.PutUint32(msg[4:], 196608) // protocol 3.0
+	msg = append(msg, params...)
+	binary.BigEndian.PutUint32(msg[0:], uint32(len(msg)))
+	return msg
+}
+
+// pgPassword builds a PasswordMessage ('p').
+func pgPassword(pw string) []byte {
+	body := append([]byte(pw), 0x00)
+	out := []byte{'p', 0, 0, 0, 0}
+	binary.BigEndian.PutUint32(out[1:], uint32(len(body)+4))
+	return append(out, body...)
+}
+
+// pgMD5 computes the md5 password token: "md5" + md5(md5(pass+user)+salt).
+func pgMD5(user, pass string, salt []byte) string {
+	inner := md5.Sum([]byte(pass + user))
+	outer := md5.Sum([]byte(hex.EncodeToString(inner[:]) + string(salt)))
+	return "md5" + hex.EncodeToString(outer[:])
+}
+
+// readFullBuf fills buf from a buffered reader.
+func readFullBuf(r *bufio.Reader, buf []byte) (int, error) {
+	n := 0
+	for n < len(buf) {
+		m, err := r.Read(buf[n:])
+		n += m
+		if err != nil {
+			return n, err
+		}
+	}
+	return n, nil
 }
 
 // ---- helpers ----

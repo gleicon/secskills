@@ -40,6 +40,8 @@ type Observation struct {
 	Confidence string `json:"confidence"`
 	ASN        int    `json:"asn,omitempty"`
 	Prefix     string `json:"prefix,omitempty"`
+	// PTR is the reverse-DNS name for IP (owner attribution on ASN/CIDR sweeps).
+	PTR string `json:"ptr,omitempty"`
 
 	ObservedAt         string `json:"observed_at"`           // RFC3339 UTC
 	FingerprintVersion int    `json:"fingerprint_version"`   // == ObservationFingerprintVersion

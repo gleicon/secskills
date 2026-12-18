@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.37.0] - 2026-12-18
+
+### Added
+
+- **IP → owner attribution on ASN/CIDR sweeps.** `enrich` now records, per
+  observation, the reverse-DNS name (`ptr`) and the default-certificate identity
+  (TLS CommonName + SANs, read empty-SNI). On a raw IP sweep this names the
+  tenant that owns each address — the step that turns "6 open Redis" into "whose
+  Redis". Both are read-only single exchanges.
+- **`secskills export --format hosts`** — a per-IP line inventory
+  (`ip, ptr, tls_cn, tls_sans, product, open_ports, findings, owner`) that joins
+  observations with findings and attributes an owner from the certificate (CN,
+  else a hostname-shaped SAN, else PTR; default/placeholder certs ignored).
+  Findings-bearing hosts sort first. Built for engagement hand-off.
+- **PostgreSQL checker in `dbcheck`.** Native v3 startup-protocol probe: detects
+  no-auth/`trust` (OPEN-NOAUTH), tests default credentials over cleartext and
+  md5, and reports SCRAM-SHA-256 as auth-enforced (not default-cred tested). No
+  external client, no query issued — the handshake only. Closes the previous
+  "no checker for service" gap on port 5432.
+
 ## [0.36.0] - 2026-12-05
 
 ### Added

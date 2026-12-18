@@ -50,6 +50,8 @@ func cmdDBCheck(args []string) error {
 			r = exposure.MongoCheck(addr)
 		case "mysql":
 			r = exposure.MySQLCheck(o.IP, o.Port, creds["mysql"])
+		case "postgresql":
+			r = exposure.PostgresCheck(o.IP, o.Port, creds["postgresql"])
 		default:
 			r = exposure.DBResult{Status: "NOT-TESTED", Detail: "no checker for service"}
 		}

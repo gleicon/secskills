@@ -1,6 +1,7 @@
 package exposure
 
 import (
+	"crypto/tls"
 	"fmt"
 	"net"
 	"os"
@@ -182,11 +183,49 @@ func EnrichOne(client *probe.Client, o Observation) Observation {
 			o.Product, o.Version = "MySQL", v
 		}
 	}
+	// Owner attribution: reverse DNS + the default TLS certificate. On an ASN /
+	// CIDR sweep the raw IP is anonymous; the PTR and the cert CN/SAN name the
+	// tenant that owns it. Both are read-only single exchanges.
+	if o.PTR == "" {
+		o.PTR = reverseDNS(o.IP)
+	}
+	if o.TLS == nil && (o.Service == "https" || o.Service == "tls" || o.Port == 443 || o.Port == 8443) {
+		if cn, sans := tlsCert(addr); cn != "" || len(sans) > 0 {
+			o.TLS = &probe.TLSInfo{Subject: cn, SANs: sans}
+		}
+	}
 	if o.CPE == "" {
 		o.CPE = deriveCPE(o.Product, o.Version)
 	}
 	o.Source = "banner"
 	return o
+}
+
+// reverseDNS returns the first PTR name for ip (trailing dot stripped), or "".
+func reverseDNS(ip string) string {
+	names, err := net.LookupAddr(ip)
+	if err != nil || len(names) == 0 {
+		return ""
+	}
+	return strings.TrimSuffix(names[0], ".")
+}
+
+// tlsCert reads the leaf certificate's CommonName and DNS SANs from the default
+// (empty-SNI) handshake at addr. Verification is skipped — we read the presented
+// cert, never trust it. Read-only.
+func tlsCert(addr string) (cn string, sans []string) {
+	d := &net.Dialer{Timeout: 4 * time.Second}
+	conn, err := tls.DialWithDialer(d, "tcp", addr, &tls.Config{InsecureSkipVerify: true})
+	if err != nil {
+		return "", nil
+	}
+	defer conn.Close()
+	cs := conn.ConnectionState()
+	if len(cs.PeerCertificates) == 0 {
+		return "", nil
+	}
+	leaf := cs.PeerCertificates[0]
+	return leaf.Subject.CommonName, leaf.DNSNames
 }
 
 func mailProduct(banner string) string {
